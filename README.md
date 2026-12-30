@@ -1,43 +1,56 @@
-# Generalized Jacobians (Lean 4.36.0)
+# Generalized Jacobians
 
-[![Lean](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/workflows/lean.yml/badge.svg)](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/workflows/lean.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Lean verification](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/workflows/lean.yml/badge.svg?branch=main)](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/workflows/lean.yml)
+[![Lean 4.37.0](https://img.shields.io/badge/Lean-4.37.0-235E77)](lean-toolchain)
+[![Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-4B6A54)](LICENSE)
 
-This Lean component of [NYLL](https://github.com/n-yamaguchi-0729/NYLL) develops generalized Jacobians of algebraic
-curves, with ordinary Jacobians as the zero-modulus case. It includes
-Abel–Jacobi maps, unique factorization through generalized Jacobians,
-torsion and cohomological comparisons. The [mathematical guide](https://n-yamaguchi-0729.github.io/NYLL/libraries/jacobian-varieties/) explains the main results
-and their hypotheses.
+[Mathematical guide](https://n-yamaguchi-0729.github.io/NYLL/libraries/jacobian-varieties/) · [Entry points](Nyll/All.lean) · [Full NYLL collection](https://github.com/n-yamaguchi-0729/NYLL) · [Source browser](https://n-yamaguchi-0729.github.io/NYLL/browse/)
 
-The curve and Jacobian development builds substantially on
-[Anthropic’s Fermat’s Last Theorem project](https://github.com/anthropics/fermats-last-theorem),
-whose code is adapted and extended here. The original source credits
-are retained in the files and in [NOTICE](NOTICE).
+For a smooth proper geometrically integral curve, a modulus records how
+a map on an open subset behaves at the missing points. This Lean library
+constructs generalized Jacobians and their degree-one Picard torsors.
+It also studies torsion pairings and the action of Frobenius on curves.
 
-## Main results
+## Generalized Jacobians and conductors
 
-<!-- nyll-publication:jacobian-main-results:begin -->
-| Result | Mathematical content |
-| --- | --- |
-| [Zero modulus](Nyll/JacobianVarieties/Generalized/EmptyOrdinaryComparison.lean#L39) and [Picard-zero sheaf](Nyll/JacobianVarieties/Generalized/ExistingJacobianSheafRepresentation.lean#L90) | For a smooth proper geometrically integral curve over an arbitrary field, the zero-modulus generalized Jacobian is the ordinary Jacobian representing the fppf Picard-zero sheaf. The generalized construction commutes with [field extensions](Nyll/JacobianVarieties/Generalized/ScalarExtensionGroupScheme.lean#L72). |
-| [Modulus existence and factorization](Nyll/JacobianVarieties/Generalized/GeneralGroupPicardOneFactorization.lean#L40) and its [pointed form](Nyll/JacobianVarieties/Generalized/GeneralGroupPointedFactorization.lean#L34) | A morphism from a nonempty open of such a curve to a separated commutative group scheme locally of finite type admits a modulus and a unique equivariant factor through the Picard degree-one torsor for that modulus. The pointed form assumes a rational point in the open sent to the identity, and gives a group factor. |
-| [Least conductor](Nyll/JacobianVarieties/Generalized/GeneralGroupLocalSymbolExistence.lean#L74) and [product formula](Nyll/JacobianVarieties/Generalized/GeneralGroupProductConductor.lean#L107) | Over an algebraically closed field in any characteristic, a least full conductor classifies the moduli of the point-value function extended by the identity outside the open. The conductor of a product is the coefficientwise maximum. |
-| [Tate-module comparison](Nyll/JacobianVarieties/Kummer/AbelJacobiTate.lean) | Over an algebraically closed field of characteristic zero, a Picard representation and Abel–Jacobi morphism compatible with point line bundles induce a topological isomorphism π₁(C)ᵃᵇ ≃ T(J). |
-<!-- nyll-publication:jacobian-main-results:end -->
+### [Factorization through the degree-one Picard torsor](Nyll/JacobianVarieties/Generalized/GeneralGroupPicardOneFactorization.lean#L40)
 
-## Incomplete results
+A morphism q from U to G admits an effective Cartier modulus D over the ground field with complement U. For this D there is a unique pair consisting of a homomorphism J_D → G and an equivariant map Pic¹_D → G whose composite with the Abel map is q.
 
-<!-- nyll-publication:jacobian-remaining:begin -->
-The positive-genus Abel–Jacobi closed immersion and the principal polarization
-are not yet formalized. Lie/differential and Witt comparisons, symmetric powers,
-analytic uniformization and pinching comparisons also remain open.
-<!-- nyll-publication:jacobian-remaining:end -->
+Let C be a smooth proper geometrically integral curve over any field, U a nonempty open subset and G a separated commutative group scheme locally of finite type over that field. Uniqueness concerns the pair for the chosen modulus. No rational base point is required.
 
-## Public API
+### [The least conductor of a map to a commutative group](Nyll/JacobianVarieties/Generalized/GeneralGroupLocalSymbolExistence.lean#L74)
 
-Use [leanprover/lean4:v4.36.0](lean-toolchain) and the Mathlib revision pinned in
-[lake-manifest.json](lake-manifest.json). Add this dependency to your project’s
-lakefile.toml:
+There is a unique divisor D such that a modulus E works for the map precisely when E ≥ D coefficientwise. Its coefficient is zero at every place centered in the given open set.
+
+Work over an algebraically closed field. Take a smooth proper integral curve, a nonempty open subset U and a morphism from U to a separated commutative group scheme locally of finite type.
+
+## Weil pairing and Frobenius
+
+### [Perfection of the prime-to-characteristic Weil pairing](Nyll/JacobianVarieties/WeilPairing/PrimeToCharacteristicNondegeneracy.lean#L60)
+
+The divisorial Weil pairing identifies Pic⁰(F)[n] with its group of characters valued in the n-th roots of unity. In particular, every nonzero torsion class pairs nontrivially with some other class.
+
+Let K be algebraically closed and F a finite extension of K(x) for x transcendental over K. Assume n > 0 is invertible in K and Pic⁰(F)[n] is finite. The theorem takes principal-divisor data and the divisorial Weil pairing as inputs.
+
+### [Reciprocal Frobenius eigenvalues on the first cohomology of a curve](Nyll/JacobianVarieties/WeilPairing/ProperFrobeniusReciprocal.lean#L37)
+
+If Frobenius on H¹ of the geometric curve with $\mathbf Q_\ell$ coefficients has a nonzero eigenvector of eigenvalue r, it also has one of eigenvalue q/r. The proof transports the pairing on divisor classes through the Kummer comparison with the Tate module.
+
+The curve is smooth, proper and geometrically integral over a field of q elements. Base change to an algebraic closure and take a prime ℓ invertible in the field. The statement assumes r, s ∈ $\mathbf Z_\ell$ with r ≠ 0 and rs = q. It requires no rational point over the finite field.
+
+## Further reading
+
+[Ordinary Jacobians at zero modulus](Nyll/JacobianVarieties/Generalized/EmptyOrdinaryComparison.lean) · [Comparison with the Picard-zero sheaf](Nyll/JacobianVarieties/Generalized/ExistingJacobianSheafRepresentation.lean) · [Extension of scalars](Nyll/JacobianVarieties/Generalized/ScalarExtensionGroupScheme.lean) · [Abel–Jacobi maps and Tate modules](Nyll/JacobianVarieties/Kummer/AbelJacobiTate.lean)
+
+## Use this library
+
+The [toolchain](lean-toolchain) selects **Lean 4.37.0**. The
+[manifest](lake-manifest.json) pins [Mathlib](https://github.com/leanprover-community/mathlib4/tree/b19a33db3379b26e9dd8e640ee93c4f0548fca0a) at `b19a33db3379` and [Stacks](https://github.com/n-yamaguchi-0729/Stacks/tree/eb0a4de82637b391b4d9847df34c25de628507db) at `eb0a4de82637`.
+Use one `Nyll` dependency per project. To combine distributions, use
+[NYLL](https://github.com/n-yamaguchi-0729/NYLL) instead.
+
+Add this block to the consuming project's `lakefile.toml`.
 
 ```toml
 [[require]]
@@ -46,35 +59,45 @@ git = "https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties.git"
 rev = "main"
 ```
 
-Run `lake update Nyll`, then commit your generated lake-manifest.json to retain
-the resolved revisions. Import the library in a Lean file:
+Run `lake update Nyll` in the consuming project and commit its generated
+`lake-manifest.json` to keep the resolved revisions. For the entire
+distribution use `import Nyll`. For a narrower import, choose the line
+you need from these examples.
 
 ```lean
 import Nyll.JacobianVarieties.All
 ```
 
-The standalone distributions share the package name Nyll. Choose one distribution;
-for several libraries together, use [NYLL](https://github.com/n-yamaguchi-0729/NYLL).
+## Build and verification
 
-To build a checkout of this repository, run from its root:
+Run these commands from the root of a checkout with the committed manifest.
 
 ```sh
 lake exe cache get
-lake --wfail build
+lake --wfail build +Nyll
 ```
 
-## Authorship
+The first command fetches Mathlib’s cache. The second builds the `Nyll`
+entry point and its imports with warnings treated as failures. This edition
+contains **4,786 Lean source files** and depends on **17,588 Stacks modules**
+through direct and transitive imports. These are source counts.
 
-All original code in this library is written by OpenAI Codex.
+For verification, check the Lean build, the declaration audit, NanoDa and
+Lean kernel replay in the [workflow](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/workflows/lean.yml).
+Inspect the run for the exact commit and the outcome of each stage.
+The Lean declarations specify the statements and assumptions.
+Their mathematical interpretation requires separate review.
 
-[Naganori Yamaguchi](https://github.com/n-yamaguchi-0729) sets the mathematical
-goals and scope, directs development, and maintains the library.
+## Authorship and license
 
-## License and acknowledgements
+[Naganori Yamaguchi](https://github.com/n-yamaguchi-0729) sets the mathematical goals and scope, directs development and maintains NYLL. OpenAI Codex wrote the original NYLL code under his direction.
 
 <!-- nyll-publication:credits:begin -->
-Apache License 2.0. See [LICENSE](LICENSE).
+Original NYLL code and documentation are copyright © 2026 Naganori Yamaguchi and released under the [Apache License 2.0](LICENSE), except where a file specifies otherwise. See [NOTICE](NOTICE) for third-party credits. Upstream authors retain their rights. An absent copyright notice does not transfer ownership to NYLL.
 
-Included adaptations from [pi1](https://github.com/chrisflav/pi1) and [Anthropic’s Fermat’s Last Theorem project](https://github.com/anthropics/fermats-last-theorem) retain their source-specific copyrights and authors.
-The included-file inventories and preserved upstream notices are in [NOTICE](NOTICE).
+The source history includes work from [Anthropic’s Fermat’s Last Theorem project](https://github.com/anthropics/fermats-last-theorem), earlier FLT contributors and Mathlib. The source maps in this distribution preserve the upstream notices and earlier attributions.
+
+[pi1 attribution](Nyll/EtaleFundamentalGroups/Pi1/ATTRIBUTION.md) · [License](Nyll/EtaleFundamentalGroups/Pi1/LICENSE) · [Historical source manifest](Nyll/EtaleFundamentalGroups/Pi1/UPSTREAM.json)
+
+The curve and Jacobian developments adapt and extend substantial parts of Anthropic’s Fermat’s Last Theorem project.
 <!-- nyll-publication:credits:end -->
