@@ -13,6 +13,8 @@ import urllib.error
 PARENT='8d6c3d7feb7cb435db749cdaaf90313c42632b8d'
 REPO='n-yamaguchi-0729/GeneralizedJacobianVarieties'
 RUN=52897370250
+FIRST='405c9c4ebb25061d02de9052b5a7ef9cb3415b3e'
+PREVIOUS_RUN=53073509621
 OBJECT=18326543171
 CHECKSUM='27983a3cab3e4a3f80c0be6d65c4f9c3b7e51b04c17bc9b76efad1901b5b3ff0'
 SHARDS={f'check-{i:02d}' for i in range(1,62)}
@@ -75,13 +77,18 @@ def preflight():
         return sp.check_output(['git',*args],text=True).strip()
     require(os.environ['GITHUB_REPOSITORY']==REPO and os.environ['GITHUB_REF']=='refs/heads/main'
             and os.environ['GITHUB_RUN_ATTEMPT']=='1' and os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch'
-            and git('rev-parse','HEAD')==os.environ['GITHUB_SHA'] and git('rev-parse','HEAD^')==PARENT
+            and git('rev-parse','HEAD')==os.environ['GITHUB_SHA'] and git('rev-parse','HEAD^')==FIRST and git('rev-parse','HEAD^^')==PARENT
             and git('diff','--name-status',PARENT,'HEAD').splitlines()==['A\t'+p for p in FILES],
             'Unexpected verification revision')
     job=check(get,SHARD)
     runs=get('actions/workflows/recover-one.yml/runs?per_page=100')
     require(runs['total_count']==len(runs['workflow_runs'])<=100,'Review prior recoveries')
     same=[r for r in runs['workflow_runs'] if r['display_title']=='Recover '+SHARD]
+    if SHARD=='check-01':
+        prior=[r for r in same if r['id']==PREVIOUS_RUN and r['head_sha']==FIRST
+               and r['status']=='completed' and r['conclusion']=='failure' and r['run_attempt']==1]
+        require(len(prior)==1,'Unexpected preflight history')
+        same.remove(prior[0])
     require(len(same)==1 and str(same[0]['id'])==os.environ['GITHUB_RUN_ID'],'Duplicate check')
     print('Recovering',SHARD,'from job',job,'using build',OBJECT,flush=True)
 

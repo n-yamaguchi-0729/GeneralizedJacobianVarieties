@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Confirm the failed job and original object identity
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,7 +78,9 @@ jobs:
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/bundle" && echo 'dacc8f1592d7b41f71c7deab933caeea23ab17ec9817f8e0be829b34c68a6bec  objects.tar.zst' | sha256sum -c -)
-          tar --zstd -xf "$RUNNER_TEMP/bundle/objects.tar.zst"
+          # The read-only verifier never invokes the Lean module compiler.
+          # Keep all objects, hashes and traces; omit transient compiler arguments.
+          tar --zstd --exclude='*.setup.json' -xf "$RUNNER_TEMP/bundle/objects.tar.zst"
           rm -- "$RUNNER_TEMP/bundle/objects.tar.zst"
           df -h . && df -ih .
           lake exe cache get Mathlib
@@ -110,7 +112,7 @@ jobs:
         run: |
           if [[ -f tmp/resources.log && -d tmp/checks ]]; then cp tmp/resources.log tmp/usage.log tmp/checks/; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && hashFiles('tmp/checks/*.json') != ''
         with:
           name: ${{ inputs.group }}
           path: |
