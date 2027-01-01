@@ -1,0 +1,120 @@
+name: Recover a stopped proof check
+run-name: Recover ${{ inputs.group }}
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        type: string
+        description: Failed check from the original build
+        default: check-01
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: recover-gjv-${{ inputs.group }}
+  cancel-in-progress: false
+
+env:
+  V: .github/scripts/publication/verification
+  LEAN_NUM_THREADS: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  RUST_BACKTRACE: '1'
+
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main' && github.repository == 'n-yamaguchi-0729/GeneralizedJacobianVarieties'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      GROUP_NAME: ${{ inputs.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm the failed job and original object identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/recover_one.py preflight
+          cp .github/scripts/recover_one.py "$RUNNER_TEMP/recover_one.py"
+          git switch --detach 8d6c3d7feb7cb435db749cdaaf90313c42632b8d
+      - name: Prepare hosted runner for large import graphs
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if (( $(sysctl -n vm.max_map_count) < 1048576 )); then sudo sysctl -w vm.max_map_count=1048576; fi
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo rm -rf -- /usr/lib/jvm /opt/google/chrome /opt/microsoft/msedge /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium
+          sudo rm -rf -- /opt/hostedtoolcache/go /opt/hostedtoolcache/Java_* /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/az /usr/local/aws-cli /usr/lib/google-cloud-sdk /usr/local/share/vcpkg /usr/local/julia*
+          df -ih .
+          echo "MATHLIB_CACHE_DIR=$RUNNER_TEMP/mathlib-downloads" >> "$GITHUB_ENV"
+          free -h
+          df -h .
+      - uses: leanprover/lean-action@f061402b660e0c34644504b324e830f2991d4865
+        with:
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-mathlib-cache: 'false'
+          use-github-cache: 'false'
+      - name: Resolve locked dependencies
+        run: |
+          set -euo pipefail
+          lake env true
+          git diff --exit-code -- lean-toolchain lakefile.toml lake-manifest.json
+          python3 "$V/check_release.py" packages
+          df -h .
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: lean-objects
+          run-id: '52897370250'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+      - name: Check archive and recover the full build
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/bundle" && echo 'dacc8f1592d7b41f71c7deab933caeea23ab17ec9817f8e0be829b34c68a6bec  objects.tar.zst' | sha256sum -c -)
+          tar --zstd -xf "$RUNNER_TEMP/bundle/objects.tar.zst"
+          rm -- "$RUNNER_TEMP/bundle/objects.tar.zst"
+          df -h . && df -ih .
+          lake exe cache get Mathlib
+          lake exe cache clean!
+          git diff --exit-code -- lean-toolchain lakefile.toml lake-manifest.json
+          python3 "$V/check_release.py" packages
+          df -h .
+          python3 "$V/check_release.py" plan
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 .github/scripts/resume_proofs.py plan
+          python3 "$V/setup_tools.py" --checkouts "$RUNNER_TEMP/tools" --output tmp/setup
+      - name: Require strict inventory, export coverage, NanoDa and official Lean replay
+        run: |
+          set -euo pipefail
+          ulimit -s 65536
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          (
+            while true; do
+              date -u
+              ps -C lean,lean4export,nanoda_bin -o comm,etimes,time,rss,pcpu || true
+              df -h .
+              sleep 60
+            done
+          ) > >(tee tmp/usage.log) 2>&1 &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          python3 "$RUNNER_TEMP/recover_one.py" isolate
+      - name: Preserve resource measurements
+        if: always()
+        run: |
+          if [[ -f tmp/resources.log && -d tmp/checks ]]; then cp tmp/resources.log tmp/usage.log tmp/checks/; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ inputs.group }}
+          path: |
+            tmp/checks/*.json
+            tmp/checks/*.log
+          if-no-files-found: error
+          retention-days: 30
