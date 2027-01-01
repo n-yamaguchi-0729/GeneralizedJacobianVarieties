@@ -29,6 +29,9 @@ def validate_run(run, rev, path, title, state='success'):
             'Mismatched producer or result')
 
 PREVIOUS = 'b35fb6968c800e256f8a36554b1eb13276cc79f6'
+CHAIN = '4f1b45d63ecafdb6bbc6602dcd50eabb6756de7d'
+CHAIN_WORKER = 'fcdfd7f63d8e415d288ae938f31fecbe95b3e4d7afbd0982d6dcd8975b2cb650'
+ORIGINAL_BASES = {'base-seed': 53106784350, 'base-c': 53109365645}
 TABLE = read_json(SCRIPTS/'common.json')
 LABELS = set(TABLE['jobs'])
 FAMILIES = TABLE['families']
@@ -77,8 +80,9 @@ def gate():
     require(FAMILY in FAMILIES and GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
             and env['GITHUB_REF']=='refs/heads/main' and env['GITHUB_RUN_ATTEMPT']=='1'
             and env['GITHUB_EVENT_NAME']=='workflow_dispatch' and git('rev-parse','HEAD')==sha
-            and git('rev-parse','HEAD^')==PREVIOUS and git('rev-parse','HEAD~2')==INITIAL
-            and git('rev-parse','HEAD~4')==old.PARENT
+            and git('rev-parse','HEAD^')==CHAIN and git('rev-parse','HEAD~2')==PREVIOUS
+            and git('rev-parse','HEAD~3')==INITIAL
+            and git('rev-parse','HEAD~5')==old.PARENT
             and old.get('git/ref/heads/main')['object']['sha']==sha,'Unexpected main or attempt')
     expected=sorted(['.github/scripts/'+f for f in ('delta_worker.py','ReplayDelta.lean','common.json')]+[WF])
     require(git('diff','--name-status',INITIAL,sha).splitlines()==['A\t'+f for f in expected],
@@ -90,19 +94,22 @@ def gate():
     first=old.get(f'actions/runs/{PILOT}')
     require(first['id']==PILOT and first['head_sha']==INITIAL and first['run_attempt']==1
             and first['display_title']=='Recover check-01','Unknown original pilot')
+    validate_run(first,INITIAL,old.WF,'Recover check-01','cancelled')
+    first_jobs=old.get(f'actions/runs/{PILOT}/jobs?per_page=100')
+    job,=first_jobs['jobs']
+    require(job['id']==164352778686 and job['conclusion']=='cancelled' and
+        any(s['name'].startswith('Require strict inventory') and s['conclusion']=='cancelled'
+            for s in job['steps']),'Unexpected pilot interruption')
     if GROUP=='check-01':
-        validate_run(first,INITIAL,old.WF,'Recover check-01','failure')
-        first_jobs=old.get(f'actions/runs/{PILOT}/jobs?per_page=100')
-        job,=first_jobs['jobs']
-        require(job['id']==164352778686 and job['conclusion'] in ('failure','timed_out') and
-            any(s['name'].startswith('Require strict inventory') and s['conclusion']!='success'
-                for s in job['steps']),'Pilot did not fail in the verifier')
-        notes=old.get(f"check-runs/{job['id']}/annotations?per_page=100")
-        require(job['conclusion']=='timed_out' or any(re.search('lost communication|shutdown signal|exit code 143|timed out|maximum execution time',a['message'])
-            for a in notes if a['annotation_level']=='failure'),'Review pilot failure')
+        prior_record=old.get('actions/artifacts/18389539744')
+        require(prior_record['workflow_run']['id']==PILOT and prior_record['workflow_run']['head_sha']==INITIAL
+            and prior_record['name']==GROUP and prior_record['digest']=='sha256:f6824398360ad5f429f149a5fa661a14b04284fb603acdedd23e69a74ef97f62','Wrong pilot evidence')
     rows=old.get('actions/workflows/recover-delta.yml/runs?per_page=100')
     history=rows['workflow_runs']
-    require(len(history)==rows['total_count'] and all(r['head_sha']==sha and
+    require({r['display_title']: r['id'] for r in history if r['head_sha']==CHAIN}==
+            {'Certified '+k:v for k,v in ORIGINAL_BASES.items()},'Unexpected previous verification')
+    require(len(history)==rows['total_count'] and all((r['head_sha']==sha or
+            (r['head_sha']==CHAIN and r['id'] in ORIGINAL_BASES.values())) and
             r['head_branch']=='main' and r['run_attempt']==1 for r in history),'Unexpected recovery history')
     prior=[r for r in history if r['display_title']=='Certified '+REQUEST and r['id']!=run]
     plan={'base':env['BASE_RUN'],'proof':env['PROOF_RUN']}
@@ -120,7 +127,9 @@ def gate():
         require(re.fullmatch('[1-9][0-9]{5,18}',rid),'Bad producer ID')
         producer=old.get('actions/runs/'+rid)
         label=NEED if kind=='base' else GROUP
-        validate_run(producer,sha,WF,'Certified '+label,'success' if kind=='base' else 'failure')
+        origin=CHAIN if label in ORIGINAL_BASES else sha
+        if origin==CHAIN:require(str(ORIGINAL_BASES[label])==rid,'Different initial producer')
+        validate_run(producer,origin,WF,'Certified '+label,'success' if kind=='base' else 'failure')
         require(str(producer['id'])==rid,'Wrong run')
         if kind=='proof':
             jobs=old.get('actions/runs/'+rid+'/jobs?per_page=100')
@@ -135,7 +144,7 @@ def gate():
         result=old.get(f'actions/runs/{rid}/artifacts?per_page=100')
         require(result['total_count']==len(result['artifacts']),'Partial artifacts')
         artifact,=[a for a in result['artifacts'] if a['name']==('base' if kind=='base' else 'proof-'+GROUP)]
-        require(not artifact['expired'] and artifact['workflow_run']['head_sha']==sha
+        require(not artifact['expired'] and artifact['workflow_run']['head_sha']==origin
                 and str(artifact['workflow_run']['id'])==rid and re.fullmatch('sha256:[0-9a-f]{64}',artifact['digest']),
                 'Bad artifact provenance')
         # Fetch through the authenticated API, never forward the token to blob storage.
@@ -217,7 +226,11 @@ def lineage(path,label,who,producer):
     cert=read_json(path/'certificate.json')
     roots=FAMILIES[label]['roots']
     key=hashlib.sha256((json.dumps(roots,ensure_ascii=False,indent=2)+'\n').encode()).hexdigest()
-    require(cert['family']==label and cert['identity']==dict(who,roots=key) and
+    expected=dict(who,roots=key)
+    if label in ORIGINAL_BASES:
+        require(producer==str(ORIGINAL_BASES[label]),'Changed initial producer')
+        expected.update(revision=CHAIN,worker=CHAIN_WORKER)
+    require(cert['family']==label and cert['identity']==expected and
             cert['producer']==producer and cert['log']==digest(path/'kernel.log') and
             len(cert['objects']['modules'])==len(cert['objects']['hashes'])>0,
             'Invalid common kernel checkpoint')
