@@ -1,0 +1,19 @@
+[
+  "Nyll.AlgebraicCurves.Divisors.ClassGroup.PicardAction",
+  "Nyll.AlgebraicCurves.Geometry.AbelianSchemes.GroupLaw.MultiplicationMorphisms",
+  "Nyll.EtaleCohomology.Sites.ConstantPullbackSections",
+  "Nyll.EtaleFundamentalGroups.Cohomology.ExtensionSplitting",
+  "Nyll.EtaleFundamentalGroups.Cohomology.H1FiniteCover",
+  "Nyll.EtaleFundamentalGroups.Cohomology.SchemePullback",
+  "Nyll.EtaleFundamentalGroups.GaloisCovers.FiberQuotient",
+  "Nyll.EtaleFundamentalGroups.GeometricFiber.FieldFunctoriality",
+  "Nyll.GaloisCohomology.Kummer.Concrete.FiniteDualSeparation",
+  "Nyll.GaloisCohomology.Kummer.Concrete.InfiniteCharacterEquiv",
+  "Nyll.JacobianVarieties.Pic0.NsmulEqJacobianPack",
+  "Nyll.ProCGroups.Abelian.TopologicalAbelianizationFunctoriality",
+  "Nyll.ProCGroups.Presentations.Profinite",
+  "Nyll.SchemeTheory.Etale.ClosedNeighborhoodLift",
+  "Nyll.SchemeTheory.LocalGeometry.PuncturedSpectrum",
+  "Nyll.SchemeTheory.Morphisms.FrobeniusBaseChange",
+  "Nyll.ValuedFieldTheory.Ramification.HilbertRamification.RootsOfUnityFieldEmbedding"
+]
