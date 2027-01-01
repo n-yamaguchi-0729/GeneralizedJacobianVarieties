@@ -79,6 +79,9 @@ INVENTORIES={'base-a': 'cba15657093479e7358ea9b277c08bd929fe399ec28ad769d3ba677c
 PRE_SWAP='3297ab3a1e69d34cc1e3ec78255f6dbc68b4883e'
 SWAPPED={'base-b':(53132186315,164531037081),'base-a':(53132205259,164531102361)}
 
+SHARED='513598331a4ff1f41b523217bb1f1be61b4cdf15'
+BADGE='0452849df159d92a58b820787f0e29771708d3fc'
+
 def gate():
     env=os.environ
     sha, run = env['GITHUB_SHA'], int(env['GITHUB_RUN_ID'])
@@ -87,16 +90,20 @@ def gate():
     require(FAMILY in FAMILIES and GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
             and env['GITHUB_REF']=='refs/heads/main' and env['GITHUB_RUN_ATTEMPT']=='1'
             and env['GITHUB_EVENT_NAME']=='workflow_dispatch' and git('rev-parse','HEAD')==sha
-            and git('rev-parse','HEAD^')==PRE_SWAP and git('rev-parse','HEAD~2')==INTERRUPTED and git('rev-parse','HEAD~3')==CHAIN and git('rev-parse','HEAD~4')==PREVIOUS
-            and git('rev-parse','HEAD~5')==INITIAL
-            and git('rev-parse','HEAD~7')==old.PARENT
+            and git('rev-parse','HEAD^')=='0452849df159d92a58b820787f0e29771708d3fc'
+            and git('rev-parse','HEAD~2')=='513598331a4ff1f41b523217bb1f1be61b4cdf15'
+            and git('rev-parse','HEAD~3')==PRE_SWAP and git('rev-parse','HEAD~4')==INTERRUPTED and git('rev-parse','HEAD~5')==CHAIN and git('rev-parse','HEAD~6')==PREVIOUS
+            and git('rev-parse','HEAD~7')==INITIAL
+            and git('rev-parse','HEAD~9')==old.PARENT
             and old.get('git/ref/heads/main')['object']['sha']==sha,'Unexpected main or attempt')
+    require(git('diff','--name-status',SHARED,BADGE).splitlines()==
+            ['M\t.github/workflows/lean.yml','M\tREADME.md'],'Changed build-only transition')
     expected=sorted(['.github/scripts/'+f for f in ('delta_worker.py','ReplayDelta.lean','common.json')]+[WF])
-    require(git('diff','--name-status',INITIAL,sha).splitlines()==['A\t'+f for f in expected],
+    require(git('diff','--name-status',INITIAL,SHARED).splitlines()==['A\t'+f for f in expected],
             'Non-additive verification change')
-    require(git('diff','--name-status',INTERRUPTED,sha).splitlines()==
+    require(git('diff','--name-status',INTERRUPTED,SHARED).splitlines()==
         ['M\t'+f for f in expected if not f.endswith('/common.json')],'Unexpected verifier edits')
-    for a,b in [(INTERRUPTED,PRE_SWAP),(PRE_SWAP,sha)]:
+    for a,b in [(INTERRUPTED,PRE_SWAP),(PRE_SWAP,SHARED),(BADGE,sha)]:
         require(git('diff','--name-status',a,b).splitlines()==
             ['M\t'+f for f in expected if not f.endswith('/common.json')],'Unexpected replay changes')
     original(old.get)
@@ -132,10 +139,17 @@ def gate():
         require(job['id']==jid and job['run_id']==rid and job['run_attempt']==1 and job['head_sha']==PRE_SWAP
                 and job['conclusion']=='cancelled' and any(s['name']=='Check common declarations in an empty kernel'
                 and s['conclusion']=='cancelled' for s in job['steps']),'Wrong interrupted stage')
-    history=[r for r in rows['workflow_runs'] if r['head_sha'] not in (INTERRUPTED,PRE_SWAP)]
+    previous,=[r for r in rows['workflow_runs'] if r['head_sha']==SHARED]
+    validate_run(previous,SHARED,WF,'Certified base-b','cancelled')
+    require(previous['id']==53199816941,'Unexpected prior kernel run')
+    job,=old.get('actions/runs/53199816941/jobs?per_page=10')['jobs']
+    require(job['id']==164744142919 and job['conclusion']=='cancelled' and any(
+        s['name']=='Check common declarations in an empty kernel' and s['conclusion']=='cancelled'
+        for s in job['steps']),'Wrong interrupted kernel job')
+    history=[r for r in rows['workflow_runs'] if r['head_sha'] not in (INTERRUPTED,PRE_SWAP,SHARED)]
     require({r['display_title']: r['id'] for r in history if r['head_sha']==CHAIN}==
             {'Certified '+k:v for k,v in ORIGINAL_BASES.items()},'Unexpected previous verification')
-    require(len(history)+len(attempts)+len(blocked)==rows['total_count'] and all((r['head_sha']==sha or
+    require(len(history)+len(attempts)+len(blocked)+1==rows['total_count'] and all((r['head_sha']==sha or
             (r['head_sha']==CHAIN and r['id'] in ORIGINAL_BASES.values())) and
             r['head_branch']=='main' and r['run_attempt']==1 for r in history),'Unexpected recovery history')
     prior=[r for r in history if r['display_title']=='Certified '+REQUEST and r['id']!=run]
@@ -312,6 +326,10 @@ def checked_base_process(command,stream):
                 if len(records)<21:continue
                 try:samples=[json.loads(s) for s in records[-21:]]
                 except json.JSONDecodeError:continue
+                marker=samples[-1]['progress']
+                if (marker.startswith('REPLAY_BATCH ') and all(r['progress']==marker for r in samples)
+                        and proc.poll() is None):
+                    raise RuntimeError('Kernel has remained on this batch for 15 minutes: '+marker)
                 if thrashing(samples) and proc.poll() is None:
                     raise RuntimeError('No completed replay batch for 15 minutes under sustained swap pressure: '+str(samples[-1]))
         finally:

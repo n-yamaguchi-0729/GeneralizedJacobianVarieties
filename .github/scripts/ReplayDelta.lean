@@ -134,7 +134,10 @@ private def checkedClosure (e : Environment) (seed : Option Environment)
           else todo := todo.push dep
         if let .inductInfo v := info then
           for dep in v.all do todo := todo.push dep
+    -- The former 20171-20394 batch contained 3,876 declarations.
+    -- Flush each nonempty module in the tail to locate an expensive replay.
     if i + 1 == names.size || pending.size >= 4000 ||
+        (i >= 20171 && !pending.isEmpty) ||
         (names[i]!.getRoot == `Nyll && !pending.isEmpty) then
       if !pending.isEmpty then
         IO.println s!"REPLAY_BATCH {start}-{i} last={names[i]!} checked={done}/{e.constants.map₁.size} next={pending.size}"
