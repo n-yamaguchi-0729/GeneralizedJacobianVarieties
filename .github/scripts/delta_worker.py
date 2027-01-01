@@ -72,6 +72,10 @@ def original(get):
         and artifact['size_in_bytes']==6673765212 and artifact['digest']=='sha256:'+old.CHECKSUM,
         'Original build archive changed')
 
+INTERRUPTED='5e14f67cfc0afe7d54fc1e1f326ba93b379abbd1'
+FAILED={'base-b': 53129434726, 'base-a': 53129450429}
+INVENTORIES={'base-a': 'cba15657093479e7358ea9b277c08bd929fe399ec28ad769d3ba677c8e095942', 'base-b': '2c80d3b7336a650329db68eee5c6a895058eb9470c669326bf9688df6197f6ae'}
+
 def gate():
     env=os.environ
     sha, run = env['GITHUB_SHA'], int(env['GITHUB_RUN_ID'])
@@ -80,13 +84,15 @@ def gate():
     require(FAMILY in FAMILIES and GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
             and env['GITHUB_REF']=='refs/heads/main' and env['GITHUB_RUN_ATTEMPT']=='1'
             and env['GITHUB_EVENT_NAME']=='workflow_dispatch' and git('rev-parse','HEAD')==sha
-            and git('rev-parse','HEAD^')==CHAIN and git('rev-parse','HEAD~2')==PREVIOUS
-            and git('rev-parse','HEAD~3')==INITIAL
-            and git('rev-parse','HEAD~5')==old.PARENT
+            and git('rev-parse','HEAD^')==INTERRUPTED and git('rev-parse','HEAD~2')==CHAIN and git('rev-parse','HEAD~3')==PREVIOUS
+            and git('rev-parse','HEAD~4')==INITIAL
+            and git('rev-parse','HEAD~6')==old.PARENT
             and old.get('git/ref/heads/main')['object']['sha']==sha,'Unexpected main or attempt')
     expected=sorted(['.github/scripts/'+f for f in ('delta_worker.py','ReplayDelta.lean','common.json')]+[WF])
     require(git('diff','--name-status',INITIAL,sha).splitlines()==['A\t'+f for f in expected],
             'Non-additive verification change')
+    require(git('diff','--name-status',INTERRUPTED,sha).splitlines()==
+        ['M\t'+f for f in expected if not f.endswith('/common.json')],'Unexpected verifier edits')
     original(old.get)
     legacy=old.get('actions/workflows/recover-one.yml/runs?per_page=100')
     require(len(legacy['workflow_runs'])==legacy['total_count']==2 and
@@ -105,10 +111,15 @@ def gate():
         require(prior_record['workflow_run']['id']==PILOT and prior_record['workflow_run']['head_sha']==INITIAL
             and prior_record['name']==GROUP and prior_record['digest']=='sha256:f6824398360ad5f429f149a5fa661a14b04284fb603acdedd23e69a74ef97f62','Wrong pilot evidence')
     rows=old.get('actions/workflows/recover-delta.yml/runs?per_page=100')
-    history=rows['workflow_runs']
+    attempts=[r for r in rows['workflow_runs'] if r['head_sha']==INTERRUPTED]
+    require(len(attempts)==2 and {r['id'] for r in attempts}==set(FAILED.values()),'Wrong interrupted jobs')
+    for label,rid in FAILED.items():
+        r,=[r for r in attempts if r['id']==rid]
+        validate_run(r,INTERRUPTED,WF,'Certified '+label,'failure')
+    history=[r for r in rows['workflow_runs'] if r['head_sha']!=INTERRUPTED]
     require({r['display_title']: r['id'] for r in history if r['head_sha']==CHAIN}==
             {'Certified '+k:v for k,v in ORIGINAL_BASES.items()},'Unexpected previous verification')
-    require(len(history)==rows['total_count'] and all((r['head_sha']==sha or
+    require(len(history)+len(attempts)==rows['total_count'] and all((r['head_sha']==sha or
             (r['head_sha']==CHAIN and r['id'] in ORIGINAL_BASES.values())) and
             r['head_branch']=='main' and r['run_attempt']==1 for r in history),'Unexpected recovery history')
     prior=[r for r in history if r['display_title']=='Certified '+REQUEST and r['id']!=run]
@@ -205,14 +216,20 @@ def result(path,roots,objects,base=None):
             finish['checkedSafe']>variants and n==finish['checkedSafe']+safe-variants+
             inventory['unsafe_skipped_count']+inventory['partial_skipped_count'],'Incomplete replay')
     seen=inherited
-    markers=[]; changed=[]
+    markers=[]; changed=[]; alpha=[]
     for line in path.read_text().splitlines():
         if line.startswith('REPLAY_BATCH '):
             match=re.fullmatch(r'REPLAY_BATCH [0-9]+-[0-9]+ last=.+ checked=(\d+)/(\d+) next=(\d+)',line)
             require(match and int(match[1])==seen and int(match[2])==n and int(match[3])>0,'Missing batch')
             seen+=int(match[3])
+        elif line.startswith('REPLAY_ALPHA '): alpha.append(line.replace('REPLAY_ALPHA ','REPLAY_VARIANT ',1))
         elif line.startswith('REPLAY_VARIANT '): changed.append(line)
         elif line.startswith('REPLAY_COMPLETE '): markers.append(line)
+    require(len(alpha)==len(set(alpha)) and set(alpha)<=set(changed),'Missing proof variant')
+    for label,pin in INVENTORIES.items():
+        if roots==FAMILIES[label]['roots']:
+            require(hashlib.sha256(json.dumps(inventory,sort_keys=True).encode()).hexdigest()==pin,
+                    'Common input inventory changed')
     require(len(changed)==len(set(changed))==variants,'Missing variant proof')
     require(seen==n and markers==[f'REPLAY_COMPLETE {n}/{n}'],'Missing completion')
     return finish
@@ -229,7 +246,9 @@ def lineage(path,label,who,producer):
     expected=dict(who,roots=key)
     if label in ORIGINAL_BASES:
         require(producer==str(ORIGINAL_BASES[label]),'Changed initial producer')
-        expected.update(revision=CHAIN,worker=CHAIN_WORKER)
+        require(who['driver']==digest(DRIVER) and who['worker']==digest(Path(__file__)),'Unrecognized verifier')
+        expected.update(revision=CHAIN,worker=CHAIN_WORKER,
+            driver='e9192604cfecd208ec569a351b14d2bfefe4fa24451ba0f9e2e50e0fc4567acc')
     require(cert['family']==label and cert['identity']==expected and
             cert['producer']==producer and cert['log']==digest(path/'kernel.log') and
             len(cert['objects']['modules'])==len(cert['objects']['hashes'])>0,

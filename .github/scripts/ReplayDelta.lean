@@ -64,6 +64,10 @@ private def verifyVariants (env : Environment) (variants : Array Name) : IO Unit
       throw <| IO.userError s!"unchecked proof body {n}"
     IO.println s!"REPLAY_VARIANT {n}"
 
+private def compatibleTheorem (n : Name) (a b : TheoremVal) : Bool :=
+  a.name == n && b.name == n && a.levelParams == b.levelParams && a.all == b.all &&
+    a.type.eqv b.type
+
 private def checkedClosure (e : Environment) (seed : Option Environment)
     (base : Kernel.Environment) : IO Unit := do
   let names := e.header.moduleNames
@@ -80,9 +84,14 @@ private def checkedClosure (e : Environment) (seed : Option Environment)
       unless sameEntry x y do
         let .thmInfo a := x | throw <| IO.userError s!"changed definition {n}"
         let .thmInfo b := y | throw <| IO.userError s!"changed declaration kind {n}"
-        unless a.name == n && b.name == n && a.levelParams == b.levelParams && a.all == b.all &&
-            a.type.equal b.type && !x.isUnsafe && !x.isPartial && !y.isUnsafe && !y.isPartial do
+        -- Match Lean.Replay's theorem interface (Expr.eqv). A binder change
+        -- never counts as reuse. Check the target body, with its exact type
+        -- and dependencies, in a fresh kernel via verifyVariants below.
+        unless compatibleTheorem n a b &&
+            !x.isUnsafe && !x.isPartial && !y.isUnsafe && !y.isPartial do
           throw <| IO.userError s!"changed theorem signature {n}"
+        if !a.type.equal b.type then
+          IO.println s!"REPLAY_ALPHA {n}"
         variants := variants.push n
       unless x.isUnsafe || x.isPartial do
         let some z := base.find? n | throw <| IO.userError s!"missing certified entry {n}"
