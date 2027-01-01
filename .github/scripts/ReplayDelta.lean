@@ -1,6 +1,8 @@
 /- Independent Lean 4.37 replay of an import closure or its strict extension.
    The supervisor authenticates the prior run and checks the ordered artifacts
    before and after both processes. No serialized executable state is loaded. -/
+module
+import all Lean.Environment
 import Lean
 import Lean.Replay
 import Lean.Util.FoldConsts
@@ -157,11 +159,33 @@ private def checkedClosure (e : Environment) (seed : Option Environment)
     ("variants", toJson variants.size), ("checkedSafe", toJson (submitted + variants.size)),
     ("total", toJson done)]
 
-unsafe def main (args : List String) : IO Unit := do
+-- At the private import level Lean loads every transitive import. Reconstruct
+-- the seed's own postorder, retaining the original ModuleData, IR and regions.
+private partial def seedVisit (full : ImportState) (roots : Array Import)
+    (acc : ImportState) : IO ImportState := do
+  let mut acc := acc
+  for i in roots do
+    if acc.moduleNameMap.contains i.module then continue
+    let some m := full.moduleNameMap[i.module]? |
+      throw <| IO.userError s!"base contains unrelated module {i.module}"
+    unless m.hasData && m.importAll && m.module == i.module do
+      throw <| IO.userError s!"incomplete private import {i.module}"
+    let some data := m.mainModule? | throw <| IO.userError s!"missing data {i.module}"
+    acc ← seedVisit full data.imports acc
+    acc := { acc with
+      moduleNameMap := acc.moduleNameMap.insert i.module m
+      moduleNames := acc.moduleNames.push i.module }
+  return acc
+
+public unsafe def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let file :: roots := args | throw <| IO.userError "missing replay parameters"
   let inputs ← rootsOf roots.toArray
-  withImportModules inputs {} (trustLevel := 0) fun env => do
+  -- Both environments live until replay finishes. Only the owning environment
+  -- releases the mapped regions, once, after the seed is no longer reachable.
+  let (_, state) ← (importModulesCore inputs).run
+  let env ← finalizeImport state inputs {} 0 false false
+  try
     inventory env roots.toArray
     IO.println "REPLAY_START official_Lean_4_37_0_Environment_replay trustLevel=0"
     if file == "--fresh" then
@@ -169,5 +193,11 @@ unsafe def main (args : List String) : IO Unit := do
     else
       let seed ← IO.ofExcept <| (Json.parse (← IO.FS.readFile file)).bind
         (fun j => (fromJson? j : Except String (Array String)))
-      withImportModules (← rootsOf seed) {} (trustLevel := 0) fun sub => do
-        checkedClosure env (some sub) sub.toKernelEnv
+      let names ← rootsOf seed
+      let initial ← seedVisit state names default
+      let sub ← finalizeImport initial names {} 0 false false
+      unless sub.header.moduleNames == initial.moduleNames do
+        throw <| IO.userError "seed order changed"
+      checkedClosure env (some sub) sub.toKernelEnv
+  finally
+    env.freeRegions

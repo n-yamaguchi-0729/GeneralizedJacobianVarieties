@@ -76,6 +76,9 @@ INTERRUPTED='5e14f67cfc0afe7d54fc1e1f326ba93b379abbd1'
 FAILED={'base-b': 53129434726, 'base-a': 53129450429}
 INVENTORIES={'base-a': 'cba15657093479e7358ea9b277c08bd929fe399ec28ad769d3ba677c8e095942', 'base-b': '2c80d3b7336a650329db68eee5c6a895058eb9470c669326bf9688df6197f6ae'}
 
+PRE_SWAP='3297ab3a1e69d34cc1e3ec78255f6dbc68b4883e'
+SWAPPED={'base-b':(53132186315,164531037081),'base-a':(53132205259,164531102361)}
+
 def gate():
     env=os.environ
     sha, run = env['GITHUB_SHA'], int(env['GITHUB_RUN_ID'])
@@ -84,15 +87,18 @@ def gate():
     require(FAMILY in FAMILIES and GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
             and env['GITHUB_REF']=='refs/heads/main' and env['GITHUB_RUN_ATTEMPT']=='1'
             and env['GITHUB_EVENT_NAME']=='workflow_dispatch' and git('rev-parse','HEAD')==sha
-            and git('rev-parse','HEAD^')==INTERRUPTED and git('rev-parse','HEAD~2')==CHAIN and git('rev-parse','HEAD~3')==PREVIOUS
-            and git('rev-parse','HEAD~4')==INITIAL
-            and git('rev-parse','HEAD~6')==old.PARENT
+            and git('rev-parse','HEAD^')==PRE_SWAP and git('rev-parse','HEAD~2')==INTERRUPTED and git('rev-parse','HEAD~3')==CHAIN and git('rev-parse','HEAD~4')==PREVIOUS
+            and git('rev-parse','HEAD~5')==INITIAL
+            and git('rev-parse','HEAD~7')==old.PARENT
             and old.get('git/ref/heads/main')['object']['sha']==sha,'Unexpected main or attempt')
     expected=sorted(['.github/scripts/'+f for f in ('delta_worker.py','ReplayDelta.lean','common.json')]+[WF])
     require(git('diff','--name-status',INITIAL,sha).splitlines()==['A\t'+f for f in expected],
             'Non-additive verification change')
     require(git('diff','--name-status',INTERRUPTED,sha).splitlines()==
         ['M\t'+f for f in expected if not f.endswith('/common.json')],'Unexpected verifier edits')
+    for a,b in [(INTERRUPTED,PRE_SWAP),(PRE_SWAP,sha)]:
+        require(git('diff','--name-status',a,b).splitlines()==
+            ['M\t'+f for f in expected if not f.endswith('/common.json')],'Unexpected replay changes')
     original(old.get)
     legacy=old.get('actions/workflows/recover-one.yml/runs?per_page=100')
     require(len(legacy['workflow_runs'])==legacy['total_count']==2 and
@@ -116,10 +122,20 @@ def gate():
     for label,rid in FAILED.items():
         r,=[r for r in attempts if r['id']==rid]
         validate_run(r,INTERRUPTED,WF,'Certified '+label,'failure')
-    history=[r for r in rows['workflow_runs'] if r['head_sha']!=INTERRUPTED]
+    blocked=[r for r in rows['workflow_runs'] if r['head_sha']==PRE_SWAP]
+    require(len(blocked)==2 and {r['id'] for r in blocked}=={v[0] for v in SWAPPED.values()},
+            'Unknown previous extension')
+    for label,(rid,jid) in SWAPPED.items():
+        r,=[r for r in blocked if r['id']==rid]
+        validate_run(r,PRE_SWAP,WF,'Certified '+label,'cancelled')
+        job,=old.get(f'actions/runs/{rid}/jobs?per_page=100')['jobs']
+        require(job['id']==jid and job['run_id']==rid and job['run_attempt']==1 and job['head_sha']==PRE_SWAP
+                and job['conclusion']=='cancelled' and any(s['name']=='Check common declarations in an empty kernel'
+                and s['conclusion']=='cancelled' for s in job['steps']),'Wrong interrupted stage')
+    history=[r for r in rows['workflow_runs'] if r['head_sha'] not in (INTERRUPTED,PRE_SWAP)]
     require({r['display_title']: r['id'] for r in history if r['head_sha']==CHAIN}==
             {'Certified '+k:v for k,v in ORIGINAL_BASES.items()},'Unexpected previous verification')
-    require(len(history)+len(attempts)==rows['total_count'] and all((r['head_sha']==sha or
+    require(len(history)+len(attempts)+len(blocked)==rows['total_count'] and all((r['head_sha']==sha or
             (r['head_sha']==CHAIN and r['id'] in ORIGINAL_BASES.values())) and
             r['head_branch']=='main' and r['run_attempt']==1 for r in history),'Unexpected recovery history')
     prior=[r for r in history if r['display_title']=='Certified '+REQUEST and r['id']!=run]
@@ -267,6 +283,46 @@ def lineage(path,label,who,producer):
             'Common replay coverage changed')
     return cert
 
+def thrashing(samples):
+    if len(samples)<21:return False
+    rows=samples[-21:]
+    marker=rows[-1]['progress']
+    if not marker.startswith('REPLAY_BATCH '):return False
+    for row in rows:
+        pressure=re.search(r'full avg10=([0-9.]+)',row['pressure'])
+        if row['phase']!='base' or row['progress']!=marker or row['swap'] < 22*1024**3 or not pressure:
+            return False
+        if float(pressure[1])<20:return False
+    from datetime import datetime
+    delta=[(datetime.fromisoformat(b['utc'])-datetime.fromisoformat(a['utc'])).total_seconds()
+           for a,b in zip(rows,rows[1:])]
+    return min(delta)>=44 and max(delta)<90 and sum(delta)>=900
+
+def checked_base_process(command,stream):
+    import json, signal, os
+    with sp.Popen(command,stdout=stream,start_new_session=True) as proc:
+        try:
+            while True:
+                try:
+                    rc=proc.wait(timeout=45)
+                    if rc:raise sp.CalledProcessError(rc,command)
+                    return
+                except sp.TimeoutExpired:pass
+                records=Path('tmp/measurements.log').read_text().splitlines()
+                if len(records)<21:continue
+                try:samples=[json.loads(s) for s in records[-21:]]
+                except json.JSONDecodeError:continue
+                if thrashing(samples) and proc.poll() is None:
+                    raise RuntimeError('No completed replay batch for 15 minutes under sustained swap pressure: '+str(samples[-1]))
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid,signal.SIGTERM)
+                try:proc.wait(timeout=15)
+                except sp.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGKILL)
+                    proc.wait()
+
+
 def certify():
     BASE.mkdir(parents=True)
     roots=read_json(ROOTS)
@@ -283,8 +339,8 @@ def certify():
     if prior:bound_parent(before,prior['objects'])
     log=BASE/'kernel.log'
     with log.open('x') as stream:
-        sp.run(['lake','env','lean','-j1','-s65536','-DautoImplicit=false','--run',
-                str(DRIVER),arg,*roots],stdout=stream,check=True)
+        checked_base_process(['lake','env','lean','-j1','-s65536','-DautoImplicit=false','--run',
+                str(DRIVER),arg,*roots],stream)
     summary=result(log,roots,before,prior['summary'] if prior else None)
     require(before==attest(roots,'common-after') and who==identity(),'Base inputs changed')
     if prior:
