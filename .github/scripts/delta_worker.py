@@ -16,11 +16,9 @@ BASE = Path('tmp/base').resolve()
 TEMP = Path(os.getenv('RUNNER_TEMP','/tmp'))
 GROUP = os.getenv('GROUP_NAME','')
 DRIVER = SCRIPTS/'ReplayDelta.lean'
-ROOTS = SCRIPTS/'common.json'
 INITIAL = '6e1e9cff3384e2ea0a80c1a0cbf94cc8672ccc4f'
 PILOT = 53075497243
 WF = '.github/workflows/recover-delta.yml'
-LABELS = {f'check-{i:02}' for i in range(2,12)}
 STAGES = ['build','inventory','selection','export','coverage','nanoda']
 
 def validate_run(run, rev, path, title, state='success'):
@@ -30,40 +28,98 @@ def validate_run(run, rev, path, title, state='success'):
             and run['display_title']==title and run['status']=='completed' and run['conclusion']==state,
             'Mismatched producer or result')
 
+PREVIOUS = 'b35fb6968c800e256f8a36554b1eb13276cc79f6'
+TABLE = read_json(SCRIPTS/'common.json')
+LABELS = set(TABLE['jobs'])
+FAMILIES = TABLE['families']
+PILOTS = {'base-a':'check-02','base-b':'check-17','base-c':'check-43'}
+UPSTREAM = {'base-seed':None,'base-c':'base-seed','base-a':'base-c','base-b':'base-c'}
+REQUEST = GROUP
+FAMILY = next((k for k,f in FAMILIES.items() if REQUEST==k or REQUEST in f['labels']), None)
+if REQUEST in FAMILIES:
+    GROUP = 'base'
+ROOTS = TEMP/'selected-common.json'
+ANCESTOR = TEMP/'upstream'
+SEED = TEMP/'source-common.json'
+NEED = UPSTREAM.get(FAMILY) if GROUP=='base' else FAMILY
+
+def original(get):
+    path=f'actions/runs/{old.RUN}'
+    run=get(path)
+    require(run['id']==old.RUN and run['run_attempt']==2 and run['head_sha']==old.PARENT
+        and run['repository']['full_name']==run['head_repository']['full_name']==old.REPO
+        and run['head_branch']=='main' and run['path']=='.github/workflows/resume-proofs.yml'
+        and run['name']=='Continue from checkpoint' and run['status']=='completed'
+        and run['conclusion']=='cancelled','Expected the retired matrix')
+    response=get(path+'/jobs?per_page=100')
+    jobs={j['name']:j for j in response['jobs']}
+    require(len(jobs)==response['total_count']<=100,'Incomplete original records')
+    required={'verify / build':(163883590006,'success'),'verify / audit':(163883591389,'success')}
+    required.update({'verify / Full verification '+k:tuple(v) for k,v in TABLE['jobs'].items()})
+    for name,(ident,conclusion) in required.items():
+        j=jobs[name]
+        require(j['id']==ident and j['status']=='completed' and j['conclusion']==conclusion and
+            j['run_id']==old.RUN and j['head_sha']==old.PARENT and
+            (name=='verify / audit' or j['run_attempt']==2),'Changed original job: '+name)
+    require(LABELS==old.SHARDS and all(v[1] in ('failure','cancelled') for v in TABLE['jobs'].values()),
+            'Original proof is not eligible')
+    artifact=get(f'actions/artifacts/{old.OBJECT}')
+    require(artifact['id']==old.OBJECT and artifact['name']=='lean-objects' and not artifact['expired']
+        and artifact['workflow_run']['id']==old.RUN and artifact['workflow_run']['head_sha']==old.PARENT
+        and artifact['size_in_bytes']==6673765212 and artifact['digest']=='sha256:'+old.CHECKSUM,
+        'Original build archive changed')
+
 def gate():
     env=os.environ
     sha, run = env['GITHUB_SHA'], int(env['GITHUB_RUN_ID'])
     def git(*args):
         return sp.check_output(['git',*args],text=True).strip()
-    require(GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
+    require(FAMILY in FAMILIES and GROUP in LABELS|{'base'} and env['GITHUB_REPOSITORY']==old.REPO
             and env['GITHUB_REF']=='refs/heads/main' and env['GITHUB_RUN_ATTEMPT']=='1'
             and env['GITHUB_EVENT_NAME']=='workflow_dispatch' and git('rev-parse','HEAD')==sha
-            and git('rev-parse','HEAD^')==INITIAL and git('rev-parse','HEAD~3')==old.PARENT
-            and old.get('git/ref/heads/main')['object']['sha']==sha, 'Unexpected main or attempt')
+            and git('rev-parse','HEAD^')==PREVIOUS and git('rev-parse','HEAD~2')==INITIAL
+            and git('rev-parse','HEAD~4')==old.PARENT
+            and old.get('git/ref/heads/main')['object']['sha']==sha,'Unexpected main or attempt')
     expected=sorted(['.github/scripts/'+f for f in ('delta_worker.py','ReplayDelta.lean','common.json')]+[WF])
     require(git('diff','--name-status',INITIAL,sha).splitlines()==['A\t'+f for f in expected],
             'Non-additive verification change')
-    validate_run(old.get(f'actions/runs/{PILOT}'),INITIAL,old.WF,'Recover check-01')
-    old.check(old.get, 'check-02' if GROUP=='base' else GROUP)
-    runs=old.get('actions/workflows/recover-one.yml/runs?per_page=100')
-    require(len(runs['workflow_runs'])==runs['total_count'] and
-            all(r['display_title']=='Recover check-01' for r in runs['workflow_runs']),
-            'A legacy recovery is present')
+    original(old.get)
+    legacy=old.get('actions/workflows/recover-one.yml/runs?per_page=100')
+    require(len(legacy['workflow_runs'])==legacy['total_count']==2 and
+        {r['id'] for r in legacy['workflow_runs']}=={PILOT,old.PREVIOUS_RUN},'Unexpected original recovery')
+    first=old.get(f'actions/runs/{PILOT}')
+    require(first['id']==PILOT and first['head_sha']==INITIAL and first['run_attempt']==1
+            and first['display_title']=='Recover check-01','Unknown original pilot')
+    if GROUP=='check-01':
+        validate_run(first,INITIAL,old.WF,'Recover check-01','failure')
+        first_jobs=old.get(f'actions/runs/{PILOT}/jobs?per_page=100')
+        job,=first_jobs['jobs']
+        require(job['id']==164352778686 and job['conclusion'] in ('failure','timed_out') and
+            any(s['name'].startswith('Require strict inventory') and s['conclusion']!='success'
+                for s in job['steps']),'Pilot did not fail in the verifier')
+        notes=old.get(f"check-runs/{job['id']}/annotations?per_page=100")
+        require(job['conclusion']=='timed_out' or any(re.search('lost communication|shutdown signal|exit code 143|timed out|maximum execution time',a['message'])
+            for a in notes if a['annotation_level']=='failure'),'Review pilot failure')
     rows=old.get('actions/workflows/recover-delta.yml/runs?per_page=100')
-    require(len(rows['workflow_runs'])==rows['total_count'], 'Incomplete recovery history')
-    prior=[r for r in rows['workflow_runs'] if r['display_title']=='Certified '+GROUP and r['id']!=run]
+    history=rows['workflow_runs']
+    require(len(history)==rows['total_count'] and all(r['head_sha']==sha and
+            r['head_branch']=='main' and r['run_attempt']==1 for r in history),'Unexpected recovery history')
+    prior=[r for r in history if r['display_title']=='Certified '+REQUEST and r['id']!=run]
     plan={'base':env['BASE_RUN'],'proof':env['PROOF_RUN']}
-    require(bool(plan['base']) == (GROUP!='base') and len(prior)==int(bool(plan['proof']))
-            and (not prior or (GROUP!='base' and str(prior[0]['id'])==plan['proof'])),
-            'Duplicate verification or missing checkpoint')
-    if GROUP not in ('base','check-02'):
-        sample,=[r for r in rows['workflow_runs'] if r['display_title']=='Certified check-02' and r['conclusion']=='success']
-        validate_run(sample,sha,WF,'Certified check-02')
+    require(bool(plan['base'])==bool(NEED) and len(prior)==int(bool(plan['proof'])) and
+        (not prior or (GROUP!='base' and str(prior[0]['id'])==plan['proof'])),
+        'Duplicate verification or missing checkpoint')
+    if GROUP not in ('base',PILOTS.get(FAMILY),'check-01'):
+        title='Certified '+PILOTS[FAMILY]
+        sample,=[r for r in history if r['display_title']==title and r['conclusion']=='success']
+        validate_run(sample,sha,WF,title)
+    write_json(ROOTS,FAMILIES[FAMILY]['roots'])
+    if NEED:write_json(SEED,FAMILIES[NEED]['roots'])
     for kind,rid in plan.items():
         if not rid: continue
         require(re.fullmatch('[1-9][0-9]{5,18}',rid),'Bad producer ID')
         producer=old.get('actions/runs/'+rid)
-        label='base' if kind=='base' else GROUP
+        label=NEED if kind=='base' else GROUP
         validate_run(producer,sha,WF,'Certified '+label,'success' if kind=='base' else 'failure')
         require(str(producer['id'])==rid,'Wrong run')
         if kind=='proof':
@@ -90,7 +146,7 @@ def gate():
         with urllib.request.urlopen(req,timeout=120) as r,path.open('xb') as f:
             shutil.copyfileobj(r,f,1024*1024)
         require('sha256:'+digest(path)==artifact['digest'],'Damaged checkpoint transport')
-        dest=BASE if kind=='base' else PROOF
+        dest=(ANCESTOR if GROUP=='base' else BASE) if kind=='base' else PROOF
         dest.mkdir(parents=True)
         with zipfile.ZipFile(path) as z:
             for f in z.infolist():
@@ -103,6 +159,7 @@ def gate():
     write_json(TEMP/'producer.json',dict(plan,rev=sha,run=str(run),group=GROUP))
 
 def identity():
+    require(read_json(ROOTS)==FAMILIES[FAMILY]['roots'],'Unexpected common roots')
     source=read_json(TEMP/'producer.json')
     require(source['group']==GROUP and sp.check_output(['git','rev-parse','HEAD'],text=True).strip()==old.PARENT,
             'Wrong restored revision')
@@ -132,7 +189,7 @@ def result(path,roots,objects,base=None):
             finish['kernel']=='official Lean 4.37.0' and finish['result']=='PASS','Wrong replay scope')
     n=inventory['constant_count']
     inherited=base['total'] if base else 0
-    safe=base['checkedSafe'] if base else 0
+    safe=base['checkedSafe']+base['reusedSafe'] if base else 0
     variants=finish['variants']
     require(type(variants) is int and 0<=variants<=safe and
             n==finish['total'] and finish['reused']==inherited-variants and finish['reusedSafe']==safe-variants and
@@ -151,28 +208,67 @@ def result(path,roots,objects,base=None):
     require(seen==n and markers==[f'REPLAY_COMPLETE {n}/{n}'],'Missing completion')
     return finish
 
+def bound_parent(child,parent_objects):
+    require(set(parent_objects['modules'])<=set(child['modules']) and
+            all(child['hashes'].get(k)==v for k,v in parent_objects['hashes'].items()),
+            'Parent objects differ from this scope')
+
+def lineage(path,label,who,producer):
+    cert=read_json(path/'certificate.json')
+    roots=FAMILIES[label]['roots']
+    key=hashlib.sha256((json.dumps(roots,ensure_ascii=False,indent=2)+'\n').encode()).hexdigest()
+    require(cert['family']==label and cert['identity']==dict(who,roots=key) and
+            cert['producer']==producer and cert['log']==digest(path/'kernel.log') and
+            len(cert['objects']['modules'])==len(cert['objects']['hashes'])>0,
+            'Invalid common kernel checkpoint')
+    lower=UPSTREAM[label]
+    prior=None
+    if lower:
+        nested=path/'previous'
+        require(cert['previousHash']==digest(nested/'certificate.json') and cert['previousRun'],
+                'Missing previous common proof')
+        prior=lineage(nested,lower,who,cert['previousRun'])
+        bound_parent(cert['objects'],prior['objects'])
+    else:
+        require(not cert['previousHash'] and not cert['previousRun'],'Unexpected initial checkpoint')
+    require(cert['summary']==result(path/'kernel.log',roots,cert['objects'],prior['summary'] if prior else None),
+            'Common replay coverage changed')
+    return cert
+
 def certify():
     BASE.mkdir(parents=True)
     roots=read_json(ROOTS)
     who=identity()
+    state=read_json(TEMP/'producer.json')
+    prior=None
+    arg='--fresh'
+    if NEED:
+        require(read_json(SEED)==FAMILIES[NEED]['roots'],'Different imported scope')
+        prior=lineage(ANCESTOR,NEED,who,state['base'])
+        require(prior['objects']==attest(read_json(SEED),'seed-before'),'Different common objects')
+        arg=str(SEED)
     before=attest(roots,'common-before')
+    if prior:bound_parent(before,prior['objects'])
     log=BASE/'kernel.log'
     with log.open('x') as stream:
         sp.run(['lake','env','lean','-j1','-s65536','-DautoImplicit=false','--run',
-                str(DRIVER),'--fresh',*roots],stdout=stream,check=True)
-    summary=result(log,roots,before)
+                str(DRIVER),arg,*roots],stdout=stream,check=True)
+    summary=result(log,roots,before,prior['summary'] if prior else None)
     require(before==attest(roots,'common-after') and who==identity(),'Base inputs changed')
+    if prior:
+        require(prior==lineage(ANCESTOR,NEED,who,state['base']) and
+                prior['objects']==attest(read_json(SEED),'seed-after'),'Parent proof changed')
+        shutil.copytree(ANCESTOR,BASE/'previous')
     write_json(BASE/'certificate.json',dict(identity=who,objects=before,summary=summary,log=digest(log),
-                                             producer=read_json(TEMP/'producer.json')['run']))
-    print('Verified common closure',summary,flush=True)
+             producer=state['run'],family=FAMILY,previousRun=state['base'],
+             previousHash=digest(ANCESTOR/'certificate.json') if prior else ''))
+    lineage(BASE,FAMILY,who,state['run'])
+    print('Verified common closure',FAMILY,summary,flush=True)
 
 def check_base(now):
-    c=read_json(BASE/'certificate.json')
-    log=BASE/'kernel.log'
-    require(c['producer']==read_json(TEMP/'producer.json')['base'] and c['identity']==identity()
-            and c['objects']==now and c['log']==digest(log)
-            and c['summary']==result(log,read_json(ROOTS),now),'Unverified or different common closure')
-    return c['summary']
+    cert=lineage(BASE,FAMILY,identity(),read_json(TEMP/'producer.json')['base'])
+    require(cert['objects']==now,'Unverified or different common closure')
+    return cert['summary']
 
 def validate_proof(path,proof,who,producer,scope,baseline):
     require(proof['identity']==who and proof['producer']==producer and proof['group']==GROUP and
@@ -258,6 +354,7 @@ def finish():
     p.inventory={};p.summary={};gc.collect()
     require(attest(roots,'target-start')==proof['objects'],'Changed proof objects')
     common=attest(read_json(ROOTS),'common-start')
+    bound_parent(proof['objects'],common)
     base=check_base(common)
     def validate():
         data=p.check_replay()
@@ -368,7 +465,7 @@ if __name__=='__main__':
     elif len(sys.argv)==3 and sys.argv[1]=='isolate':
         mode=sys.argv[2]
         require(mode in ('base','proof','replay'),'Bad phase')
-        old.SHARD='check-02' if GROUP=='base' else GROUP
+        old.SHARD=PILOTS.get(FAMILY,'check-17') if GROUP=='base' else GROUP
         if not (TEMP/'proof.swap').exists(): old.reserve()
         else:
             require(mode=='replay' and str(TEMP/'proof.swap') in Path('/proc/swaps').read_text(),
