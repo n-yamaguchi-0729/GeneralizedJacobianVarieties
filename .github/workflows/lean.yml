@@ -1,17 +1,96 @@
-name: Lean
+name: Lean build
 on:
   push:
     branches: [main, 'verify/lean-4.37']
   pull_request:
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Run Lake even for the identical published source tree
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: lean-${{ github.ref }}
+  group: lean-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: ./.github/workflows/proof-check.yml
+  build:
+    name: Lean build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      LEAN_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reuse the successful build only for identical Lean inputs
+        id: prior
+        if: ${{ !inputs.rebuild }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs=$(git ls-tree HEAD -- Nyll Nyll.lean lakefile.toml lakefile.lean lake-manifest.json lean-toolchain .gitattributes | sha256sum | cut -d' ' -f1)
+          if [[ "$inputs" != "ac741f08ca4416012f2fa32d53a0fde2b0e908af7c638fcf84e969d354d41033" || "$GITHUB_REPOSITORY" != "n-yamaguchi-0729/GeneralizedJacobianVarieties" ]]; then exit 0; fi
+          if gh api 'repos/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/jobs/163883590006' | jq -e '
+            .id == 163883590006 and .run_id == 52897370250 and .head_sha == "8d6c3d7feb7cb435db749cdaaf90313c42632b8d" and
+            (.name == "verify / build" or .name == "build") and .status == "completed" and .conclusion == "success" and
+            any(.steps[]; .name == "Build all sources and recheck their traces" and .conclusion == "success")
+          ' >/dev/null; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            echo 'Identical Lean sources, toolchain, lakefile and locked dependencies. Reused [successful Lake build](https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/actions/runs/52897370250/job/163883590006).' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Prepare the hosted build runner
+        if: steps.prior.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if (( $(sysctl -n vm.max_map_count) < 1048576 )); then sudo sysctl -w vm.max_map_count=1048576; fi
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo rm -rf -- /usr/lib/jvm /opt/google/chrome /opt/microsoft/msedge /usr/share/miniconda /usr/local/share/powershell /usr/local/share/chromium
+          echo "MATHLIB_CACHE_DIR=$RUNNER_TEMP/mathlib-downloads" >> "$GITHUB_ENV"
+      - uses: leanprover/lean-action@f061402b660e0c34644504b324e830f2991d4865
+        if: steps.prior.outputs.reused != 'true'
+        with:
+          auto-config: 'false'
+          build: 'false'
+          test: 'false'
+          lint: 'false'
+          use-mathlib-cache: 'false'
+          use-github-cache: 'false'
+      - name: Resolve locked dependencies and restore compatible build outputs
+        if: steps.prior.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          lake exe cache get Mathlib
+          lake exe cache clean!
+          git diff --exit-code -- lean-toolchain lakefile.toml lake-manifest.json
+          pins=$(git ls-tree HEAD -- lakefile.toml lakefile.lean lake-manifest.json lean-toolchain | sha256sum | cut -d' ' -f1)
+          if [[ "$pins" == "dc3aadc250b6b7fed18aeee787e1261ec6b35ae6fbcfdc283f25e47c471ae12c" ]]; then
+            bundle="$RUNNER_TEMP/objects.tar.zst"
+            base='https://github.com/n-yamaguchi-0729/GeneralizedJacobianVarieties/releases/download/cache-8d6c3d7feb7cb435db749cdaaf90313c42632b8d-linux-x86_64'
+            for part in objects.tar.zst.part-001 objects.tar.zst.part-002 objects.tar.zst.part-003 objects.tar.zst.part-004; do
+              if [[ "$part" == objects.tar.zst ]]; then
+                curl -fsSL --retry 3 --continue-at - "$base/$part" -o "$bundle"
+                break
+              fi
+              curl -fsSL --retry 3 --continue-at - "$base/$part" -o "$RUNNER_TEMP/$part"
+              cat "$RUNNER_TEMP/$part" >> "$bundle"
+              rm -- "$RUNNER_TEMP/$part"
+            done
+            echo "dacc8f1592d7b41f71c7deab933caeea23ab17ec9817f8e0be829b34c68a6bec  $bundle" | sha256sum -c -
+            tar --zstd --exclude='*.setup.json' -xf "$bundle"
+            rm -- "$bundle"
+          fi
+      - name: Build Nyll
+        if: steps.prior.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          ulimit -s 65536
+          lake --no-ansi --rehash --wfail build +Nyll
